@@ -1,25 +1,34 @@
-// Draws the MetricBar app icon and writes Resources/AppIcon.icns.
+// Draws the MetricBar app icon and writes Resources/AppIcon.icns and Resources/AppIcon.png.
 // Run from the project root:  swift Scripts/make-icon.swift
 //
-// Design: an aurora-lit squircle holding three open gauge arcs (CPU, GPU,
-// memory, in the panel's colours) around a glowing heartbeat line.
+// Design: one bold gauge ring in the panel's aurora colours (cyan → indigo → pink)
+// around three equalizer bars, on a deep night-blue squircle. Simple enough to read at 16 px.
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-let size = 1024
 let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
-    CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
-            green: CGFloat((hex >> 8) & 0xFF) / 255,
-            blue: CGFloat(hex & 0xFF) / 255,
-            alpha: alpha)
+    CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
 }
 
 func gradient(_ colors: [CGColor], _ stops: [CGFloat]? = nil) -> CGGradient {
     CGGradient(colorsSpace: sRGB, colors: colors as CFArray, locations: stops)!
 }
+
+/// The colour a fraction `t` of the way along a list of evenly spaced stops.
+func sweepColor(_ stops: [UInt32], _ t: CGFloat) -> CGColor {
+    func channel(_ v: UInt32, _ shift: UInt32) -> CGFloat { CGFloat((v >> shift) & 0xFF) / 255 }
+    let x = max(0, min(1, t)) * CGFloat(stops.count - 1)
+    let i = min(Int(x), stops.count - 2), f = x - CGFloat(i)
+    let a = stops[i], b = stops[i + 1]
+    let mix = { (s: UInt32) in channel(a, s) + (channel(b, s) - channel(a, s)) * f }
+    return CGColor(srgbRed: mix(16), green: mix(8), blue: mix(0), alpha: 1)
+}
+
+func radians(_ degrees: CGFloat) -> CGFloat { degrees * .pi / 180 }
 
 // Shadow blur and offset ignore the CTM, so they are scaled by hand.
 var shadowScale: CGFloat = 1
@@ -31,9 +40,9 @@ func drawIcon(_ ctx: CGContext) {
     let shape = CGPath(roundedRect: body, cornerWidth: 186, cornerHeight: 186, transform: nil)
 
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -12 * k), blur: 28 * k, color: color(0x000000, 0.45))
+    ctx.setShadow(offset: CGSize(width: 0, height: -12 * k), blur: 28 * k, color: color(0x000000, 0.4))
     ctx.addPath(shape)
-    ctx.setFillColor(color(0x0A0D1C))
+    ctx.setFillColor(color(0x070A18))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -41,108 +50,76 @@ func drawIcon(_ ctx: CGContext) {
     ctx.addPath(shape)
     ctx.clip()
 
-    // Night sky, deep indigo at the top fading to near-black.
-    ctx.drawLinearGradient(gradient([color(0x1E1650), color(0x0D1030), color(0x05070F)], [0, 0.55, 1]),
+    // Night sky with two faint aurora glows in opposite corners.
+    ctx.drawLinearGradient(gradient([color(0x1A1F4A), color(0x070A18)]),
                            start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: [])
-
-    // Aurora glows.
-    let glows: [(CGPoint, CGFloat, UInt32, CGFloat)] = [
-        (CGPoint(x: 250, y: 830), 470, 0x22D3EE, 0.30),
-        (CGPoint(x: 800, y: 760), 430, 0x818CF8, 0.34),
-        (CGPoint(x: 780, y: 190), 420, 0xF472B6, 0.26),
-        (CGPoint(x: 210, y: 260), 360, 0x4ADE80, 0.16),
-    ]
-    for (center, radius, hex, alpha) in glows {
+    for (center, radius, hex, alpha) in [(CGPoint(x: 220, y: 860), CGFloat(420), UInt32(0x22D3EE), CGFloat(0.22)),
+                                         (CGPoint(x: 860, y: 160), 420, 0xF472B6, 0.18)] {
         ctx.drawRadialGradient(gradient([color(hex, alpha), color(hex, 0)]),
-                               startCenter: center, startRadius: 0,
-                               endCenter: center, endRadius: radius, options: [])
+                               startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
     }
 
-    // A glassy sheen across the top half.
-    ctx.drawLinearGradient(gradient([color(0xFFFFFF, 0.06), color(0xFFFFFF, 0)]),
-                           start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 560), options: [])
+    // The gauge: a dim full track, then a 270° arc clockwise from 12 o'clock.
+    let center = CGPoint(x: 512, y: 512), radius: CGFloat = 268, width: CGFloat = 96
+    let start: CGFloat = 90, sweep: CGFloat = 270
+    let stops: [UInt32] = [0x22D3EE, 0x818CF8, 0xF472B6]
 
-    // Gauges: 270° arcs open at the bottom, sweeping clockwise from lower left.
-    let center = CGPoint(x: 512, y: 482)
-    let sweepStart: CGFloat = 225, sweep: CGFloat = 270
-    let rad = { (deg: CGFloat) in deg * .pi / 180 }
-    let rings: [(radius: CGFloat, fill: CGFloat, colors: [UInt32])] = [
-        (304, 0.80, [0x22D3EE, 0x818CF8]),  // CPU
-        (232, 0.58, [0x4ADE80, 0xA3E635]),  // GPU
-        (160, 0.70, [0xF472B6, 0xFB923C]),  // memory
-    ]
-    let lineWidth: CGFloat = 50
+    ctx.addArc(center: center, radius: radius, startAngle: 0, endAngle: 2 * .pi, clockwise: false)
+    ctx.setLineWidth(width)
+    ctx.setStrokeColor(color(0xFFFFFF, 0.08))
+    ctx.strokePath()
 
-    for ring in rings {
-        let endAngle = sweepStart - sweep * ring.fill
-
-        // Dim track for the full gauge.
-        ctx.saveGState()
-        ctx.addArc(center: center, radius: ring.radius, startAngle: rad(sweepStart),
-                   endAngle: rad(sweepStart - sweep), clockwise: true)
-        ctx.setLineWidth(lineWidth)
-        ctx.setLineCap(.round)
-        ctx.setStrokeColor(color(0xFFFFFF, 0.075))
+    ctx.saveGState()
+    ctx.setShadow(offset: .zero, blur: 46 * k, color: color(0x818CF8, 0.75))
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    // Core Graphics has no conic gradient, so the arc is drawn as thin slices, each slightly overlapping the next.
+    let slices = 360
+    ctx.setLineWidth(width)
+    for i in 0..<slices {
+        let t0 = CGFloat(i) / CGFloat(slices), t1 = CGFloat(i + 1) / CGFloat(slices)
+        ctx.addArc(center: center, radius: radius, startAngle: radians(start - sweep * t0),
+                   endAngle: radians(start - sweep * t1 - 0.5), clockwise: true)
+        ctx.setStrokeColor(sweepColor(stops, (t0 + t1) / 2))
         ctx.strokePath()
-        ctx.restoreGState()
+    }
+    for (t, angle) in [(CGFloat(0), start), (1, start - sweep)] {  // round caps
+        let p = CGPoint(x: center.x + radius * cos(radians(angle)), y: center.y + radius * sin(radians(angle)))
+        ctx.setFillColor(sweepColor(stops, t))
+        ctx.fillEllipse(in: CGRect(x: p.x - width / 2, y: p.y - width / 2, width: width, height: width))
+    }
+    ctx.endTransparencyLayer()
+    ctx.restoreGState()
 
-        // Gradient arc with a coloured glow.
+    // Three equalizer bars in the middle, like the panel's core meters.
+    let barWidth: CGFloat = 54, gap: CGFloat = 30, floor: CGFloat = 512 - 125
+    for (i, height) in [CGFloat(150), 250, 190].enumerated() {
+        let x = 512 - barWidth * 1.5 - gap + CGFloat(i) * (barWidth + gap)
+        let bar = CGRect(x: x, y: floor, width: barWidth, height: height)
         ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 40 * k, color: color(ring.colors[0], 0.85))
+        ctx.setShadow(offset: .zero, blur: 26 * k, color: color(0x67E8F9, 0.6))
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.addArc(center: center, radius: ring.radius, startAngle: rad(sweepStart),
-                   endAngle: rad(endAngle), clockwise: true)
-        ctx.setLineWidth(lineWidth)
-        ctx.setLineCap(.round)
-        ctx.replacePathWithStrokedPath()
+        ctx.addPath(CGPath(roundedRect: bar, cornerWidth: barWidth / 2, cornerHeight: barWidth / 2, transform: nil))
         ctx.clip()
-        ctx.drawLinearGradient(gradient(ring.colors.map { color($0) }),
-                               start: CGPoint(x: center.x - ring.radius, y: center.y - ring.radius * 0.7),
-                               end: CGPoint(x: center.x + ring.radius, y: center.y + ring.radius * 0.4),
-                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        ctx.drawLinearGradient(gradient([color(0xA5F3FC), color(0xFFFFFF)]),
+                               start: CGPoint(x: bar.midX, y: bar.minY), end: CGPoint(x: bar.midX, y: bar.maxY), options: [])
         ctx.endTransparencyLayer()
         ctx.restoreGState()
-
-        // A bright bead at the tip, like a live reading.
-        let tip = CGPoint(x: center.x + ring.radius * cos(rad(endAngle)),
-                          y: center.y + ring.radius * sin(rad(endAngle)))
-        ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 18 * k, color: color(0xFFFFFF, 0.9))
-        ctx.setFillColor(color(0xFFFFFF, 0.95))
-        ctx.fillEllipse(in: CGRect(x: tip.x - 11, y: tip.y - 11, width: 22, height: 22))
-        ctx.restoreGState()
     }
-
-    // Heartbeat line in the middle.
-    let pulse: [CGPoint] = [
-        (-88, 0), (-44, 0), (-26, 22), (-10, -6), (8, 74), (28, -58), (44, 0), (88, 0),
-    ].map { CGPoint(x: center.x + $0.0, y: center.y + $0.1) }
-    ctx.saveGState()
-    ctx.setShadow(offset: .zero, blur: 26 * k, color: color(0x67E8F9, 0.95))
-    ctx.addLines(between: pulse)
-    ctx.setLineWidth(17)
-    ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-    ctx.setStrokeColor(color(0xFFFFFF))
-    ctx.strokePath()
-    ctx.restoreGState()
 
     ctx.restoreGState()
 
     // Hairline rim so the edge reads on dark backgrounds.
-    ctx.saveGState()
     ctx.addPath(CGPath(roundedRect: body.insetBy(dx: 1.5, dy: 1.5), cornerWidth: 185, cornerHeight: 185, transform: nil))
     ctx.setLineWidth(3)
-    ctx.setStrokeColor(color(0xFFFFFF, 0.12))
+    ctx.setStrokeColor(color(0xFFFFFF, 0.14))
     ctx.strokePath()
-    ctx.restoreGState()
 }
 
 func render(pixels: Int) -> CGImage {
     let ctx = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
                         space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     ctx.interpolationQuality = .high
-    let scale = CGFloat(pixels) / CGFloat(size)
+    let scale = CGFloat(pixels) / 1024
     ctx.scaleBy(x: scale, y: scale)
     shadowScale = scale
     drawIcon(ctx)

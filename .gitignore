@@ -5,6 +5,20 @@
 # The app bundle made by build.sh
 build/
 
+# Release files made when signing and notarizing (see README › Distribution)
+*.zip
+*.dmg
+*.pkg
+*.xcarchive
+
+# Signing certificates, provisioning profiles and notarization API keys: never commit these
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
+.env
+
 # Xcode, if the package is opened there
 xcuserdata/
 DerivedData/

@@ -32,12 +32,41 @@ These can't be read without admin rights, so MetricBar doesn't show them:
 - CPU power: the counters read zero, even under full load (tested on an M5 Max)
 - Memory bandwidth: the memory controller counters refuse a normal user
 
+## Privacy and security
+
+- MetricBar makes no network connections and collects no data. Your settings stay in the app's own preferences on your Mac.
+- Network figures are byte counts per interface. MetricBar never sees what's sent or received.
+- Top Apps reads each process's name, path, CPU time and memory, the same figures Activity Monitor shows.
+- Fan speeds are read-only: MetricBar never writes to the SMC or changes fan speeds.
+- MetricBar needs no admin password, helper tool, Accessibility access or Input Monitoring access. While the panel is open it watches for mouse clicks elsewhere so it can close. It can't see keystrokes.
+- Launch at Login stays off until you turn it on.
+
+## Requirements
+
+An Apple silicon Mac with macOS 14 or later. The build is arm64 only.
+
 ## Build
 
     ./build.sh                 # produces build/MetricBar.app
     open build/MetricBar.app
 
 Move `MetricBar.app` to `/Applications` before turning on Launch at Login.
+
+## Distribution
+
+MetricBar isn't on the Mac App Store, for two reasons:
+- **The App Sandbox**: every App Store app must run in it, and it blocks reading other processes, the SMC and IOReport. Top Apps, fan speeds and GPU power stop working there. This was tested with a sandboxed build.
+- **Private interfaces**: App Review rejects apps that use private interfaces, and the Sensors card relies on them.
+
+To share a build outside the App Store, sign it with a Developer ID certificate and have Apple notarize it. Otherwise Gatekeeper blocks it on other Macs. You need an Apple Developer Program membership.
+
+    SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh
+    ditto -c -k --keepParent build/MetricBar.app MetricBar.zip
+    xcrun notarytool submit MetricBar.zip --keychain-profile <profile> --wait
+    xcrun stapler staple build/MetricBar.app
+    ditto -c -k --keepParent build/MetricBar.app MetricBar.zip   # zip again: this copy carries the ticket
+
+`build.sh` always signs with the hardened runtime, which notarization requires. Every feature works with it on.
 
 The app icon is drawn in code by `Scripts/make-icon.swift`. To change it, edit the script and run `swift Scripts/make-icon.swift` to rewrite `Resources/AppIcon.icns`.
 
