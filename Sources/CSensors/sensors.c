@@ -1,0 +1,364 @@
+#include "CSensors.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <math.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/if_types.h>
+#include <net/route.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <time.h>
+
+// MARK: - Private API declarations
+
+typedef struct __IOHIDEventSystemClient *IOHIDEventSystemClientRef;
+typedef struct __IOHIDServiceClient *IOHIDServiceClientRef;
+typedef struct __IOHIDEvent *IOHIDEventRef;
+extern IOHIDEventSystemClientRef IOHIDEventSystemClientCreate(CFAllocatorRef);
+extern int IOHIDEventSystemClientSetMatching(IOHIDEventSystemClientRef, CFDictionaryRef);
+extern CFArrayRef IOHIDEventSystemClientCopyServices(IOHIDEventSystemClientRef);
+extern CFTypeRef IOHIDServiceClientCopyProperty(IOHIDServiceClientRef, CFStringRef);
+extern IOHIDEventRef IOHIDServiceClientCopyEvent(IOHIDServiceClientRef, int64_t, int32_t, int64_t);
+extern double IOHIDEventGetFloatValue(IOHIDEventRef, int32_t);
+
+typedef struct IOReportSubscription *IOReportSubscriptionRef;
+extern CFDictionaryRef IOReportCopyChannelsInGroup(CFStringRef, CFStringRef, uint64_t, uint64_t, uint64_t);
+extern IOReportSubscriptionRef IOReportCreateSubscription(void *, CFMutableDictionaryRef, CFMutableDictionaryRef *, uint64_t, CFTypeRef);
+extern CFDictionaryRef IOReportCreateSamples(IOReportSubscriptionRef, CFMutableDictionaryRef, CFTypeRef);
+extern CFDictionaryRef IOReportCreateSamplesDelta(CFDictionaryRef, CFDictionaryRef, CFTypeRef);
+extern CFStringRef IOReportChannelGetChannelName(CFDictionaryRef);
+extern CFStringRef IOReportChannelGetUnitLabel(CFDictionaryRef);
+extern int64_t IOReportSimpleGetIntegerValue(CFDictionaryRef, int32_t);
+
+// MARK: - Temperatures (HID event system)
+
+enum { kTempEvent = 15, kSensorIgnore = 0, kSensorDie = 1, kSensorNand = 2, kMaxSensors = 512 };
+
+static IOHIDEventSystemClientRef hidClient;
+static CFArrayRef hidServices;
+static int hidKinds[kMaxSensors];
+static CFIndex hidCount;
+
+static void hid_init(void) {
+    if (hidClient) return;
+    hidClient = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
+    if (!hidClient) return;
+
+    int page = 0xff00, usage = 5;  // Apple vendor page, temperature sensors
+    CFNumberRef p = CFNumberCreate(NULL, kCFNumberIntType, &page);
+    CFNumberRef u = CFNumberCreate(NULL, kCFNumberIntType, &usage);
+    const void *keys[] = {CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage")};
+    const void *vals[] = {p, u};
+    CFDictionaryRef match = CFDictionaryCreate(NULL, keys, vals, 2, &kCFTypeDictionaryKeyCallBacks,
+                                               &kCFTypeDictionaryValueCallBacks);
+    IOHIDEventSystemClientSetMatching(hidClient, match);
+    CFRelease(match);
+    CFRelease(p);
+    CFRelease(u);
+
+    hidServices = IOHIDEventSystemClientCopyServices(hidClient);
+    hidCount = hidServices ? CFArrayGetCount(hidServices) : 0;
+    if (hidCount > kMaxSensors) hidCount = kMaxSensors;
+
+    // Classify each sensor once by name.
+    for (CFIndex i = 0; i < hidCount; i++) {
+        IOHIDServiceClientRef s = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(hidServices, i);
+        CFStringRef name = IOHIDServiceClientCopyProperty(s, CFSTR("Product"));
+        char buf[128] = "";
+        if (name) {
+            CFStringGetCString(name, buf, sizeof buf, kCFStringEncodingUTF8);
+            CFRelease(name);
+        }
+        if (strncmp(buf, "PMU tdie", 8) == 0) hidKinds[i] = kSensorDie;
+        else if (strstr(buf, "NAND")) hidKinds[i] = kSensorNand;
+        else hidKinds[i] = kSensorIgnore;
+    }
+}
+
+mb_temps mb_read_temps(void) {
+    mb_temps t = {NAN, NAN, NAN};
+    hid_init();
+    double sum = 0, hottest = -INFINITY, nand = -INFINITY;
+    int n = 0;
+    for (CFIndex i = 0; i < hidCount; i++) {
+        if (hidKinds[i] == kSensorIgnore) continue;
+        IOHIDServiceClientRef s = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(hidServices, i);
+        IOHIDEventRef e = IOHIDServiceClientCopyEvent(s, kTempEvent, 0, 0);
+        if (!e) continue;
+        double v = IOHIDEventGetFloatValue(e, kTempEvent << 16);
+        CFRelease(e);
+        if (v < 1 || v > 130) continue;  // some sensors report junk (e.g. -9200)
+        if (hidKinds[i] == kSensorDie) {
+            sum += v;
+            n++;
+            if (v > hottest) hottest = v;
+        } else if (v > nand) {
+            nand = v;
+        }
+    }
+    if (n > 0) {
+        t.chipAvg = sum / n;
+        t.chipMax = hottest;
+    }
+    if (nand > -INFINITY) t.ssd = nand;
+    return t;
+}
+
+// MARK: - Fans (SMC)
+
+typedef struct { char major, minor, build, reserved; UInt16 release; } SMCVersion;
+typedef struct { UInt16 version, length; UInt32 cpu, gpu, mem; } SMCPLimit;
+typedef struct { UInt32 dataSize, dataType; char dataAttributes; } SMCKeyInfo;
+typedef struct {
+    UInt32 key;
+    SMCVersion vers;
+    SMCPLimit pLimit;
+    SMCKeyInfo keyInfo;
+    char result, status, data8;
+    UInt32 data32;
+    unsigned char bytes[32];
+} SMCParam;
+
+static io_connect_t smcConn;
+static int smcState;  // 0 unopened, 1 open, -1 failed
+
+static UInt32 fourcc(const char *s) {
+    return (UInt32)s[0] << 24 | (UInt32)s[1] << 16 | (UInt32)s[2] << 8 | (UInt32)s[3];
+}
+
+static int smc_open(void) {
+    if (smcState) return smcState > 0;
+    io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
+    if (!svc || IOServiceOpen(svc, mach_task_self(), 0, &smcConn) != KERN_SUCCESS) {
+        if (svc) IOObjectRelease(svc);
+        smcState = -1;
+        return 0;
+    }
+    IOObjectRelease(svc);
+    smcState = 1;
+    return 1;
+}
+
+static double smc_number(const char *key) {
+    SMCParam in = {0}, out = {0};
+    size_t size = sizeof(SMCParam);
+    in.key = fourcc(key);
+    in.data8 = 9;  // read key info
+    if (IOConnectCallStructMethod(smcConn, 2, &in, sizeof in, &out, &size) || out.result) return NAN;
+    in.keyInfo = out.keyInfo;
+    in.data8 = 5;  // read bytes
+    memset(&out, 0, sizeof out);
+    if (IOConnectCallStructMethod(smcConn, 2, &in, sizeof in, &out, &size) || out.result) return NAN;
+
+    UInt32 type = in.keyInfo.dataType;
+    if (type == fourcc("flt ") && in.keyInfo.dataSize == 4) {
+        float f;
+        memcpy(&f, out.bytes, 4);
+        return f;
+    }
+    if (type == fourcc("fpe2")) return ((out.bytes[0] << 8) | out.bytes[1]) / 4.0;
+    if (type == fourcc("ui8 ")) return out.bytes[0];
+    if (type == fourcc("ui16")) return (out.bytes[0] << 8) | out.bytes[1];
+    return NAN;
+}
+
+int mb_read_fans(mb_fan *out, int capacity) {
+    if (!smc_open()) return -1;
+    double count = smc_number("FNum");
+    if (isnan(count)) return -1;
+    int n = (int)count < capacity ? (int)count : capacity;
+    char key[5];
+    for (int i = 0; i < n; i++) {
+        snprintf(key, sizeof key, "F%dAc", i);
+        out[i].rpm = smc_number(key);
+        snprintf(key, sizeof key, "F%dMn", i);
+        out[i].minRpm = smc_number(key);
+        snprintf(key, sizeof key, "F%dMx", i);
+        out[i].maxRpm = smc_number(key);
+    }
+    return n;
+}
+
+// MARK: - GPU power (IOReport energy counters)
+
+static IOReportSubscriptionRef ioreport;
+static CFMutableDictionaryRef ioreportChannels, ioreportSubscribed;
+static CFDictionaryRef ioreportPrevious;
+static double ioreportPreviousTime;
+static int ioreportState;  // 0 unopened, 1 open, -1 failed
+
+static double monotonic_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static double joules_per_unit(CFStringRef unit) {
+    if (!unit) return 0;
+    if (CFStringCompare(unit, CFSTR("nJ"), 0) == kCFCompareEqualTo) return 1e-9;
+    if (CFStringCompare(unit, CFSTR("uJ"), 0) == kCFCompareEqualTo) return 1e-6;
+    if (CFStringCompare(unit, CFSTR("µJ"), 0) == kCFCompareEqualTo) return 1e-6;
+    if (CFStringCompare(unit, CFSTR("mJ"), 0) == kCFCompareEqualTo) return 1e-3;
+    return 0;
+}
+
+double mb_gpu_watts(void) {
+    if (ioreportState == 0) {
+        CFDictionaryRef channels = IOReportCopyChannelsInGroup(CFSTR("Energy Model"), NULL, 0, 0, 0);
+        if (channels) {
+            ioreportChannels = CFDictionaryCreateMutableCopy(NULL, 0, channels);
+            CFRelease(channels);
+            // Subscribe to the GPU channel only; sampling all ~370 energy channels costs real CPU time.
+            CFArrayRef all = CFDictionaryGetValue(ioreportChannels, CFSTR("IOReportChannels"));
+            if (all) {
+                CFMutableArrayRef gpuOnly = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+                for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+                    CFDictionaryRef ch = CFArrayGetValueAtIndex(all, i);
+                    CFStringRef name = IOReportChannelGetChannelName(ch);
+                    if (name && CFStringCompare(name, CFSTR("GPU Energy"), 0) == kCFCompareEqualTo) {
+                        CFArrayAppendValue(gpuOnly, ch);
+                    }
+                }
+                if (CFArrayGetCount(gpuOnly) > 0) CFDictionarySetValue(ioreportChannels, CFSTR("IOReportChannels"), gpuOnly);
+                CFRelease(gpuOnly);
+            }
+            ioreport = IOReportCreateSubscription(NULL, ioreportChannels, &ioreportSubscribed, 0, NULL);
+        }
+        ioreportState = ioreport ? 1 : -1;
+    }
+    if (ioreportState < 0) return NAN;
+
+    CFDictionaryRef sample = IOReportCreateSamples(ioreport, ioreportSubscribed, NULL);
+    if (!sample) return NAN;
+    double now = monotonic_seconds();
+    double watts = NAN;
+
+    if (ioreportPrevious) {
+        CFDictionaryRef delta = IOReportCreateSamplesDelta(ioreportPrevious, sample, NULL);
+        double elapsed = now - ioreportPreviousTime;
+        if (delta && elapsed > 0) {
+            CFArrayRef items = CFDictionaryGetValue(delta, CFSTR("IOReportChannels"));
+            for (CFIndex i = 0; items && i < CFArrayGetCount(items); i++) {
+                CFDictionaryRef ch = CFArrayGetValueAtIndex(items, i);
+                CFStringRef name = IOReportChannelGetChannelName(ch);
+                if (name && CFStringCompare(name, CFSTR("GPU Energy"), 0) == kCFCompareEqualTo) {
+                    double joules = IOReportSimpleGetIntegerValue(ch, 0) * joules_per_unit(IOReportChannelGetUnitLabel(ch));
+                    watts = joules / elapsed;
+                    break;
+                }
+            }
+        }
+        if (delta) CFRelease(delta);
+        CFRelease(ioreportPrevious);
+    }
+    ioreportPrevious = sample;
+    ioreportPreviousTime = now;
+    return watts;
+}
+
+// MARK: - Network
+
+int mb_net_bytes(uint64_t *bytesIn, uint64_t *bytesOut) {
+    int mib[6] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
+    size_t len = 0;
+    if (sysctl(mib, 6, NULL, &len, NULL, 0) < 0) return -1;
+    char *buf = malloc(len);
+    if (!buf) return -1;
+    if (sysctl(mib, 6, buf, &len, NULL, 0) < 0) {
+        free(buf);
+        return -1;
+    }
+
+    uint64_t in = 0, out = 0;
+    for (char *p = buf; p < buf + len;) {
+        struct if_msghdr *ifm = (struct if_msghdr *)p;
+        if (ifm->ifm_msglen == 0) break;
+        if (ifm->ifm_type == RTM_IFINFO2) {
+            struct if_msghdr2 *if2 = (struct if_msghdr2 *)p;
+            struct sockaddr_dl *sdl = (struct sockaddr_dl *)(if2 + 1);
+            char name[IFNAMSIZ] = {0};
+            int nlen = sdl->sdl_nlen < IFNAMSIZ - 1 ? sdl->sdl_nlen : IFNAMSIZ - 1;
+            memcpy(name, sdl->sdl_data, nlen);
+
+            // Physical Ethernet/Wi-Fi only: skip loopback, VPN tunnels, bridges and AirDrop links.
+            int skip = !(if2->ifm_flags & IFF_UP) || (if2->ifm_flags & IFF_LOOPBACK) ||
+                       if2->ifm_data.ifi_type != IFT_ETHER || !strncmp(name, "awdl", 4) ||
+                       !strncmp(name, "llw", 3) || !strncmp(name, "anpi", 4) || !strncmp(name, "ap", 2);
+            if (!skip) {
+                in += if2->ifm_data.ifi_ibytes;
+                out += if2->ifm_data.ifi_obytes;
+            }
+        }
+        p += ifm->ifm_msglen;
+    }
+    free(buf);
+    *bytesIn = in;
+    *bytesOut = out;
+    return 0;
+}
+
+// MARK: - Disk and GPU (IORegistry)
+
+static uint64_t dict_u64(CFDictionaryRef d, CFStringRef key) {
+    CFNumberRef n = CFDictionaryGetValue(d, key);
+    int64_t v = 0;
+    if (n && CFGetTypeID(n) == CFNumberGetTypeID()) CFNumberGetValue(n, kCFNumberSInt64Type, &v);
+    return v > 0 ? (uint64_t)v : 0;
+}
+
+/// Calls `fn` with the dictionary property `prop` of every service of class `cls`.
+static int each_service_dict(const char *cls, CFStringRef prop, void (*fn)(CFDictionaryRef, void *), void *ctx) {
+    io_iterator_t it;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(cls), &it) != KERN_SUCCESS) return -1;
+    int found = 0;
+    io_registry_entry_t entry;
+    while ((entry = IOIteratorNext(it))) {
+        CFTypeRef value = IORegistryEntryCreateCFProperty(entry, prop, kCFAllocatorDefault, 0);
+        if (value) {
+            if (CFGetTypeID(value) == CFDictionaryGetTypeID()) {
+                fn((CFDictionaryRef)value, ctx);
+                found = 1;
+            }
+            CFRelease(value);
+        }
+        IOObjectRelease(entry);
+    }
+    IOObjectRelease(it);
+    return found ? 0 : -1;
+}
+
+typedef struct { uint64_t a, b; double util; } Totals;
+
+static void add_disk(CFDictionaryRef stats, void *ctx) {
+    Totals *t = ctx;
+    t->a += dict_u64(stats, CFSTR("Bytes (Read)"));
+    t->b += dict_u64(stats, CFSTR("Bytes (Write)"));
+}
+
+int mb_disk_bytes(uint64_t *bytesRead, uint64_t *bytesWritten) {
+    Totals t = {0};
+    if (each_service_dict("IOBlockStorageDriver", CFSTR("Statistics"), add_disk, &t) != 0) return -1;
+    *bytesRead = t.a;
+    *bytesWritten = t.b;
+    return 0;
+}
+
+static void add_gpu(CFDictionaryRef stats, void *ctx) {
+    Totals *t = ctx;
+    double u = (double)dict_u64(stats, CFSTR("Device Utilization %"));
+    if (u > t->util) t->util = u;
+    t->a += dict_u64(stats, CFSTR("In use system memory"));
+}
+
+int mb_gpu_stats(double *utilization, uint64_t *memoryInUse) {
+    Totals t = {0};
+    if (each_service_dict("IOAccelerator", CFSTR("PerformanceStatistics"), add_gpu, &t) != 0) return -1;
+    *utilization = t.util;
+    *memoryInUse = t.a;
+    return 0;
+}

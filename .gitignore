@@ -1,0 +1,19 @@
+# SwiftPM build output and caches
+.build/
+.swiftpm/
+
+# The app bundle made by build.sh
+build/
+
+# Xcode, if the package is opened there
+xcuserdata/
+DerivedData/
+*.xcworkspace/
+
+# Editor and assistant settings that are personal to one machine
+.vscode/
+.idea/
+.claude/
+
+# macOS
+.DS_Store
