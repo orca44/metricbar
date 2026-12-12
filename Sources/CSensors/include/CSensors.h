@@ -3,8 +3,9 @@
 
 /// Temperatures in °C; NaN when unavailable.
 typedef struct {
-    double chipAvg;  // mean of the SoC die sensors
-    double chipMax;  // hottest SoC die sensor
+    double cpu;      // mean of the CPU die sensors
+    double gpu;      // mean of the GPU die sensors; NaN when they can't be told apart from the CPU's
+    double hottest;  // hottest die sensor
     double ssd;      // NAND (internal SSD)
 } mb_temps;
 
@@ -12,7 +13,7 @@ typedef struct {
     double rpm, minRpm, maxRpm;
 } mb_fan;
 
-/// Private HID sensor API. Experimental.
+/// Die temperatures from the SMC, or the HID sensor API where the SMC has none. Experimental.
 mb_temps mb_read_temps(void);
 
 /// SMC fan readings. Returns the fan count, or -1 if the SMC can't be read.

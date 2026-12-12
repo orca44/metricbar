@@ -77,7 +77,9 @@ struct PanelView: View {
     private var mood: (title: String, color: Color) {
         if model.pressure == .critical { return ("Memory is critical", Palette.hot) }
         if model.pressure == .warning || model.memory.fraction > 0.9 { return ("Memory is tight", Palette.warm) }
-        if model.thermal == .serious || model.thermal == .critical { return ("Running hot", Palette.hot) }
+        if model.thermal == .serious || model.thermal == .critical || (model.sensors?.chip ?? 0) >= 90 {
+            return ("Running hot", Palette.hot)
+        }
         let load = max(model.cpu.total, model.gpu.utilization)
         switch load {
         case ..<0.25: return ("All calm", Palette.calm)
@@ -254,6 +256,14 @@ struct PanelView: View {
         }
     }
 
+    /// "CPU 104° · GPU 126°", or the hottest sensor on Macs where the two can't be told apart.
+    private func chipDetail(_ s: SensorReading?, _ unit: TemperatureUnit) -> String {
+        if let cpu = s?.cpuTemp, let gpu = s?.gpuTemp {
+            return "CPU \(unit.format(cpu, unit: false)) · GPU \(unit.format(gpu, unit: false))"
+        }
+        return s?.hottest.map { "hottest \(unit.format($0, unit: false))" } ?? "unavailable"
+    }
+
     private var sensorsCard: some View {
         let s = model.sensors
         let unit = model.temperatureUnit
@@ -266,9 +276,8 @@ struct PanelView: View {
 
         return Card(title: "Sensors", trailing: "experimental") {
             HStack(spacing: 8) {
-                SensorTile(symbol: "cpu", title: "Chip", value: degrees(s?.chipAvg),
-                           detail: s?.chipMax.map { "hottest \(unit.format($0, unit: false))" } ?? "unavailable",
-                           level: heat(s?.chipAvg), colors: Palette.temperature)
+                SensorTile(symbol: "cpu", title: "Chip", value: degrees(s?.chip),
+                           detail: chipDetail(s, unit), level: heat(s?.chip), colors: Palette.temperature)
                 SensorTile(symbol: "internaldrive", title: "SSD", value: degrees(s?.ssd),
                            detail: s?.ssd == nil ? "unavailable" : "internal storage",
                            level: heat(s?.ssd), colors: Palette.temperature)
@@ -287,14 +296,25 @@ struct PanelView: View {
 
     // MARK: - Footer
 
+    /// The chip's temperature in words, e.g. "Warm · 131°F". macOS's own thermal state only
+    /// changes once the Mac starts slowing itself down, so it decides the label only then,
+    /// or when the Sensors card is off.
     private var thermalChip: Chip {
-        switch model.thermal {
-        case .nominal: Chip(symbol: "thermometer.low", text: "Cool", color: Palette.calm)
-        case .fair: Chip(symbol: "thermometer.medium", text: "Warm", color: Palette.warm)
-        case .serious: Chip(symbol: "thermometer.high", text: "Hot", color: Palette.mem[1])
-        case .critical: Chip(symbol: "flame.fill", text: "Critical", color: Palette.hot)
-        @unknown default: Chip(symbol: "thermometer.medium", text: "Unknown", color: .gray)
+        if model.thermal == .serious || model.thermal == .critical {
+            return Chip(symbol: "flame.fill", text: "Throttling", color: Palette.hot)
         }
+        if let celsius = model.sensors?.chip {
+            let reading = " · " + model.temperatureUnit.format(celsius)
+            switch celsius {
+            case ..<50: return Chip(symbol: "thermometer.low", text: "Cool" + reading, color: Palette.calm)
+            case ..<70: return Chip(symbol: "thermometer.medium", text: "Warm" + reading, color: Palette.warm)
+            case ..<90: return Chip(symbol: "thermometer.high", text: "Hot" + reading, color: Palette.mem[1])
+            default: return Chip(symbol: "flame.fill", text: "Very hot" + reading, color: Palette.hot)
+            }
+        }
+        return model.thermal == .fair
+            ? Chip(symbol: "thermometer.medium", text: "Warm", color: Palette.warm)
+            : Chip(symbol: "thermometer.medium", text: "Normal", color: Palette.calm)
     }
 
     private var footer: some View {

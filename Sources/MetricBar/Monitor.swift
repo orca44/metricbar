@@ -67,11 +67,15 @@ struct Fan {
 }
 
 struct SensorReading {
-    var chipAvg: Double?
-    var chipMax: Double?
+    var cpuTemp: Double?  // °C, average of the CPU die sensors
+    var gpuTemp: Double?  // °C, average of the GPU die sensors
+    var hottest: Double?  // °C, hottest single die sensor
     var ssd: Double?
     var fans: [Fan] = []
     var gpuWatts: Double?
+
+    /// The hotter of the CPU and GPU: what the Chip tile and the footer show.
+    var chip: Double? { [cpuTemp, gpuTemp].compactMap { $0 }.max() }
 }
 
 /// Turns cumulative byte counters into per-second rates.
@@ -235,8 +239,9 @@ final class Monitor: ObservableObject {
         let watts = mb_gpu_watts()
         let valid: (Double) -> Double? = { $0.isNaN ? nil : $0 }
         sensors = SensorReading(
-            chipAvg: valid(temps.chipAvg),
-            chipMax: valid(temps.chipMax),
+            cpuTemp: valid(temps.cpu),
+            gpuTemp: valid(temps.gpu),
+            hottest: valid(temps.hottest),
             ssd: valid(temps.ssd),
             fans: raw.prefix(max(0, fanCount)).filter { !$0.rpm.isNaN }
                 .map { Fan(rpm: $0.rpm, minRpm: $0.minRpm.isNaN ? 0 : $0.minRpm, maxRpm: $0.maxRpm.isNaN ? 0 : $0.maxRpm) },

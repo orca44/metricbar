@@ -16,8 +16,9 @@ CPU is cyan, GPU is green, memory is pink, and network shows download and upload
 - Network (download/upload) and disk (read/write) speeds as mirrored charts: upload and write above the line, download and read below
 - One bar per CPU core, labeled with your chip's own core names
 - Memory broken into App, Wired, Compressed, Cached, Free and Swap, plus memory pressure
-- A Sensors card (experimental): chip and SSD temperatures, fan speed and GPU power
-- A thermal state chip, and buttons for Activity Monitor, Settings and Quit
+- A Sensors card (experimental): chip temperature (CPU and GPU), SSD temperature, fan speed and GPU power
+- A temperature chip based on whichever is hotter, the CPU or the GPU: Cool under 50 °C (122 °F), Warm to 70 °C (158 °F), Hot to 90 °C (194 °F), then Very hot. It says Throttling when macOS starts slowing the Mac to cool it. With the Sensors card off, it shows macOS's own thermal state instead
+- Buttons for Activity Monitor, Settings and Quit
 - Settings › General: refresh interval, °F or °C, the Sensors card, Animate updates, and Launch at Login. With Animate updates off, new values jump into place instead of animating, and the open panel uses about 2% of a CPU core instead of about 20%
 
 Right-click the item for a quick Quit. Press Esc or click anywhere else to close the panel.
@@ -26,7 +27,7 @@ Right-click the item for a quick Quit. Press Esc or click anywhere else to close
 
 ## Experimental sensors
 
-Temperatures, fans and GPU power come from private Apple interfaces (HID temperature sensors, the SMC and IOReport), called from `Sources/CSensors`. They work without admin rights, but a macOS update can break them. Turn the card off in Settings to stop reading them.
+Temperatures, fans and GPU power come from private Apple interfaces, called from `Sources/CSensors`. Chip temperatures come from the SMC's CPU and GPU die sensors. The SSD, and the chip on Macs whose SMC has no die sensors, come from the HID temperature sensors. Fans come from the SMC and GPU power from IOReport. They work without admin rights, but a macOS update can break them. Turn the card off in Settings to stop reading them.
 
 These can't be read without admin rights, so MetricBar doesn't show them:
 - CPU power: the counters read zero, even under full load (tested on an M5 Max)

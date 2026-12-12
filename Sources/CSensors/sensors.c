@@ -80,13 +80,15 @@ static void hid_init(void) {
     }
 }
 
-mb_temps mb_read_temps(void) {
-    mb_temps t = {NAN, NAN, NAN};
+/// HID sensors: the SSD, plus the die average and hottest when `dies` is set. Reading the
+/// ~70 die sensors takes about 30 ms, and on M5 chips they lag far behind the real die
+/// temperature, so they're only a fallback for Macs whose SMC has no die keys.
+static void hid_read(int dies, double *avg, double *hottest, double *nand) {
     hid_init();
-    double sum = 0, hottest = -INFINITY, nand = -INFINITY;
+    double sum = 0, hot = -INFINITY, ssd = -INFINITY;
     int n = 0;
     for (CFIndex i = 0; i < hidCount; i++) {
-        if (hidKinds[i] == kSensorIgnore) continue;
+        if (hidKinds[i] == kSensorIgnore || (hidKinds[i] == kSensorDie && !dies)) continue;
         IOHIDServiceClientRef s = (IOHIDServiceClientRef)CFArrayGetValueAtIndex(hidServices, i);
         IOHIDEventRef e = IOHIDServiceClientCopyEvent(s, kTempEvent, 0, 0);
         if (!e) continue;
@@ -96,17 +98,14 @@ mb_temps mb_read_temps(void) {
         if (hidKinds[i] == kSensorDie) {
             sum += v;
             n++;
-            if (v > hottest) hottest = v;
-        } else if (v > nand) {
-            nand = v;
+            if (v > hot) hot = v;
+        } else if (v > ssd) {
+            ssd = v;
         }
     }
-    if (n > 0) {
-        t.chipAvg = sum / n;
-        t.chipMax = hottest;
-    }
-    if (nand > -INFINITY) t.ssd = nand;
-    return t;
+    *avg = n > 0 ? sum / n : NAN;
+    *hottest = n > 0 ? hot : NAN;
+    *nand = ssd > -INFINITY ? ssd : NAN;
 }
 
 // MARK: - Fans (SMC)
@@ -144,16 +143,23 @@ static int smc_open(void) {
     return 1;
 }
 
-static double smc_number(const char *key) {
-    SMCParam in = {0}, out = {0};
+enum { kSMCReadBytes = 5, kSMCKeyAtIndex = 8, kSMCKeyInfo = 9 };
+
+/// One read-only SMC request. Returns 0 on success.
+static int smc_call(SMCParam *in, SMCParam *out) {
     size_t size = sizeof(SMCParam);
+    memset(out, 0, sizeof *out);
+    return IOConnectCallStructMethod(smcConn, 2, in, sizeof *in, out, &size) != KERN_SUCCESS || out->result;
+}
+
+static double smc_number(const char *key) {
+    SMCParam in = {0}, out;
     in.key = fourcc(key);
-    in.data8 = 9;  // read key info
-    if (IOConnectCallStructMethod(smcConn, 2, &in, sizeof in, &out, &size) || out.result) return NAN;
+    in.data8 = kSMCKeyInfo;
+    if (smc_call(&in, &out)) return NAN;
     in.keyInfo = out.keyInfo;
-    in.data8 = 5;  // read bytes
-    memset(&out, 0, sizeof out);
-    if (IOConnectCallStructMethod(smcConn, 2, &in, sizeof in, &out, &size) || out.result) return NAN;
+    in.data8 = kSMCReadBytes;
+    if (smc_call(&in, &out)) return NAN;
 
     UInt32 type = in.keyInfo.dataType;
     if (type == fourcc("flt ") && in.keyInfo.dataSize == 4) {
@@ -164,6 +170,7 @@ static double smc_number(const char *key) {
     if (type == fourcc("fpe2")) return ((out.bytes[0] << 8) | out.bytes[1]) / 4.0;
     if (type == fourcc("ui8 ")) return out.bytes[0];
     if (type == fourcc("ui16")) return (out.bytes[0] << 8) | out.bytes[1];
+    if (type == fourcc("ui32")) return (UInt32)out.bytes[0] << 24 | (UInt32)out.bytes[1] << 16 | (UInt32)out.bytes[2] << 8 | out.bytes[3];
     return NAN;
 }
 
@@ -182,6 +189,88 @@ int mb_read_fans(mb_fan *out, int capacity) {
         out[i].maxRpm = smc_number(key);
     }
     return n;
+}
+
+// MARK: - Die temperatures (SMC)
+
+// Apple silicon names its die sensors by block: Tp, Te and Tm for the CPU clusters
+// (matching the P, E and M cluster types), Tg for the GPU. Voltage regulators (TV…),
+// the SSD and the case have their own prefixes and are left out.
+//
+// An M5 Max has about 150 of these, and each read takes 0.1–0.2 ms, so only a few evenly
+// spaced keys per block are read. Their average stays within a degree of the full set's.
+enum { kMaxDieKeys = 512, kKeysPerBlock = 8 };
+typedef struct { UInt32 key; SMCKeyInfo info; } DieKey;
+static DieKey dieKeys[2][kKeysPerBlock];  // [0] CPU, [1] GPU
+static int dieCount[2];
+static int diesListed;
+
+static int smc_read_float(DieKey k, float *v) {
+    SMCParam in = {0}, out;
+    in.key = k.key;
+    in.keyInfo = k.info;
+    in.data8 = kSMCReadBytes;
+    if (smc_call(&in, &out)) return 0;
+    memcpy(v, out.bytes, 4);
+    return *v >= 1 && *v <= 130;  // unused sensors read 0 or junk
+}
+
+/// Lists the SMC's die-temperature keys once and keeps a sample of each block.
+static void smc_find_dies(void) {
+    diesListed = 1;
+    static DieKey found[2][kMaxDieKeys];
+    int count[2] = {0, 0};
+    double total = smc_number("#KEY");  // how many keys the SMC has
+    for (UInt32 i = 0; !isnan(total) && i < (UInt32)total; i++) {
+        SMCParam in = {0}, out;
+        in.data8 = kSMCKeyAtIndex;
+        in.data32 = i;
+        if (smc_call(&in, &out)) continue;
+        UInt32 key = out.key;
+        char a = (char)(key >> 24), b = (char)(key >> 16);
+        if (a != 'T' || (b != 'p' && b != 'e' && b != 'm' && b != 'g')) continue;
+        in.key = key;
+        in.data8 = kSMCKeyInfo;
+        if (smc_call(&in, &out)) continue;
+        if (out.keyInfo.dataType != fourcc("flt ") || out.keyInfo.dataSize != 4) continue;
+        DieKey k = {key, out.keyInfo};
+        float v;
+        int gpu = b == 'g';
+        if (count[gpu] < kMaxDieKeys && smc_read_float(k, &v)) found[gpu][count[gpu]++] = k;
+    }
+    for (int g = 0; g < 2; g++) {
+        int keep = count[g] < kKeysPerBlock ? count[g] : kKeysPerBlock;
+        for (int j = 0; j < keep; j++) dieKeys[g][j] = found[g][j * count[g] / keep];
+        dieCount[g] = keep;
+    }
+}
+
+mb_temps mb_read_temps(void) {
+    mb_temps t = {NAN, NAN, NAN, NAN};
+    if (!diesListed && smc_open()) smc_find_dies();
+
+    double sum[2] = {0, 0}, hottest = -INFINITY;
+    int n[2] = {0, 0};
+    for (int g = 0; g < 2; g++) {
+        for (int j = 0; j < dieCount[g]; j++) {
+            float v;
+            if (!smc_read_float(dieKeys[g][j], &v)) continue;
+            sum[g] += v;
+            n[g]++;
+            if (v > hottest) hottest = v;
+        }
+    }
+    double hidAvg, hidHot;
+    hid_read(n[0] == 0, &hidAvg, &hidHot, &t.ssd);
+    if (n[0] > 0) {
+        t.cpu = sum[0] / n[0];
+        t.gpu = n[1] > 0 ? sum[1] / n[1] : NAN;
+        t.hottest = hottest;
+    } else {
+        t.cpu = hidAvg;  // no SMC die keys: the HID sensors cover the whole chip
+        t.hottest = hidHot;
+    }
+    return t;
 }
 
 // MARK: - GPU power (IOReport energy counters)
