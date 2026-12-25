@@ -17,10 +17,15 @@ build/
 *.mobileprovision
 *.provisionprofile
 AuthKey_*.p8
+*.pem
+*.key
+*.certSigningRequest
 .env
+.env.*
 
 # Xcode, if the package is opened there
 xcuserdata/
+*.xcuserstate
 DerivedData/
 *.xcworkspace/
 
@@ -29,5 +34,8 @@ DerivedData/
 .idea/
 .claude/
 
-# macOS
+# macOS and editor clutter
 .DS_Store
+._*
+*.swp
+*~

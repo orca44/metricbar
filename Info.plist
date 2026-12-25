@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>MetricBar</string>
     <key>CFBundleIdentifier</key>
-    <string>local.metricbar</string>
+    <string>io.github.orca44.metricbar</string>
     <key>CFBundleExecutable</key>
     <string>MetricBar</string>
     <key>CFBundlePackageType</key>
@@ -22,6 +22,8 @@
     <string>AppIcon</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Kunal. MIT License.</string>
     <key>LSUIElement</key>
     <true/>
 </dict>

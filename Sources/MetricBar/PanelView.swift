@@ -396,6 +396,8 @@ struct SettingsSheet: View {
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.04)))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.07)))
             }
+
+            section("About") { about }
         }
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Palette.sheet))
@@ -431,6 +433,47 @@ struct SettingsSheet: View {
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 42)
+    }
+
+    private static let repoURL = URL(string: "https://github.com/orca44/metricbar")!
+    private static let licenseURL = URL(string: "https://github.com/orca44/metricbar/blob/main/LICENSE")!
+
+    private var about: some View {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        return HStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("MetricBar \(version)").font(.system(size: 12.5, weight: .medium))
+                Text("Free and open source · MIT License · © 2026 Kunal")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 0)
+            linkButton("GitHub", url: Self.repoURL)
+            linkButton("License", url: Self.licenseURL)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 48)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.07)))
+    }
+
+    /// A small capsule button that opens `url` in the default browser.
+    private func linkButton(_ title: String, url: URL) -> some View {
+        Button { NSWorkspace.shared.open(url) } label: {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.cpu[0])
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(.white.opacity(0.06)))
+                .overlay(Capsule().strokeBorder(Palette.cpu[0].opacity(0.35)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(url.absoluteString)
     }
 
     private var rowDivider: some View {

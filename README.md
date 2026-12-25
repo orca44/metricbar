@@ -1,6 +1,22 @@
 # MetricBar
 
-A menu bar system monitor (CPU, GPU, memory, network, disk and sensors) with an "aurora" dark panel.
+MetricBar is a free, open-source system monitor for Apple silicon Macs that lives in the menu bar. It shows live CPU, GPU, memory and network use next to the clock. Click it for a panel with the apps using the most CPU or memory, per-core load, disk and network speeds, a memory breakdown, and chip temperatures, fan speed and GPU power.
+
+It is a native Swift and AppKit app with no dependencies. It makes no network connections and collects no data (see [Privacy and security](#privacy-and-security)).
+
+## Install
+
+There's no prebuilt download yet, so build it from source. You need an Apple silicon Mac with macOS 14 or later and the Xcode Command Line Tools (`xcode-select --install`).
+
+    git clone https://github.com/orca44/metricbar.git
+    cd metricbar
+    ./build.sh
+    mv build/MetricBar.app /Applications/
+    open /Applications/MetricBar.app
+
+MetricBar has no Dock icon. Look for it in the menu bar.
+
+## Features
 
 **Menu bar**: choose which metrics appear (CPU, GPU, memory, network) and one of three styles in Settings:
 - *Pulse*: a live sparkline plus the percentage for each metric
@@ -20,6 +36,7 @@ CPU is cyan, GPU is green, memory is pink, and network shows download and upload
 - A temperature chip based on whichever is hotter, the CPU or the GPU: Cool under 50 °C (122 °F), Warm to 70 °C (158 °F), Hot to 90 °C (194 °F), then Very hot. It says Throttling when macOS starts slowing the Mac to cool it. With the Sensors card off, it shows macOS's own thermal state instead
 - Buttons for Activity Monitor, Settings and Quit
 - Settings › General: refresh interval, °F or °C, the Sensors card, Animate updates, and Launch at Login. With Animate updates off, new values jump into place instead of animating, and the open panel uses about 2% of a CPU core instead of about 20%
+- Settings › About: the version, the license and links to this repository and its license
 
 Right-click the item for a quick Quit. Press Esc or click anywhere else to close the panel.
 
@@ -53,6 +70,12 @@ An Apple silicon Mac with macOS 14 or later. The build is arm64 only.
 
 Move `MetricBar.app` to `/Applications` before turning on Launch at Login.
 
+Project layout:
+- `Sources/MetricBar`: the app (Swift: menu bar item, panel, settings, process and system stats)
+- `Sources/CSensors`: C code for the IOKit, SMC, IOReport and HID sensor reads
+- `Scripts/make-icon.swift`: draws the app icon
+- `build.sh`: builds, bundles and signs `build/MetricBar.app`
+
 ## Distribution
 
 MetricBar isn't on the Mac App Store, for two reasons:
@@ -74,3 +97,15 @@ The app icon is drawn in code by `Scripts/make-icon.swift`. To change it, edit t
 Developer flags:
 - `MetricBar --once` prints one reading.
 - `MetricBar --render <folder>` writes PNG previews of the panel and each menu bar style. The network and disk history in these previews is made up.
+
+## Contributing
+
+Bug reports and pull requests are welcome. Please include your Mac model and macOS version, because the sensors differ from chip to chip.
+
+## License
+
+MetricBar is released under the [MIT License](LICENSE). Copyright © 2026 [Kunal](https://github.com/orca44).
+
+All of the code and the app icon are original to this project, and it bundles no third-party code, fonts or images. The panel uses Apple's SF Symbols through the system, as Apple's license allows for apps on its platforms. The app icon doesn't use them.
+
+Apple, Mac, macOS and Apple silicon are trademarks of Apple Inc. MetricBar is an independent project and is not affiliated with or endorsed by Apple.
