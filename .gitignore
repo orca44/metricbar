@@ -10,6 +10,7 @@ build/
 *.dmg
 *.pkg
 *.xcarchive
+*.dSYM/
 
 # Signing certificates, provisioning profiles and notarization API keys: never commit these
 *.p12
@@ -22,6 +23,7 @@ AuthKey_*.p8
 *.certSigningRequest
 .env
 .env.*
+.netrc
 
 # Xcode, if the package is opened there
 xcuserdata/
@@ -34,7 +36,8 @@ DerivedData/
 .idea/
 .claude/
 
-# macOS and editor clutter
+# Logs, macOS and editor clutter
+*.log
 .DS_Store
 ._*
 *.swp
