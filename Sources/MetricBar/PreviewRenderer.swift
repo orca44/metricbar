@@ -9,6 +9,7 @@ enum PreviewRenderer {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let model = Monitor()
+        model.machineName = "My Mac"  // keep the owner's computer name out of shared screenshots
         model.sample()
         Thread.sleep(forTimeInterval: 0.5)
         model.sample()
@@ -28,9 +29,15 @@ enum PreviewRenderer {
     }
 
     private static func writeView<V: View>(_ view: V, to url: URL) {
-        let renderer = ImageRenderer(content: view)
+        let renderer = ImageRenderer(content: view.environment(\.controlActiveState, .key))
         renderer.scale = 2
-        guard let cg = renderer.cgImage else { return print("Could not render \(url.lastPathComponent)") }
+        guard let hdr = renderer.cgImage else { return print("Could not render \(url.lastPathComponent)") }
+        // ImageRenderer can hand back an HDR image, which looks washed out in most viewers. Convert to 8-bit sRGB.
+        guard let ctx = CGContext(data: nil, width: hdr.width, height: hdr.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.draw(hdr, in: CGRect(x: 0, y: 0, width: hdr.width, height: hdr.height))
+        guard let cg = ctx.makeImage() else { return }
         try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: url)
     }
 

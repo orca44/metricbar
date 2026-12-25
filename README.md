@@ -4,6 +4,8 @@ MetricBar is a free, open-source system monitor for Apple silicon Macs that live
 
 It is a native Swift and AppKit app with no dependencies. It makes no network connections and collects no data (see [Privacy and security](#privacy-and-security)).
 
+<p align="center"><img src="docs/panel.png" width="560" alt="The MetricBar panel: CPU, GPU and memory rings, per-core load, memory breakdown, top apps, network and disk charts, and sensors"></p>
+
 ## Install
 
 There's no prebuilt download yet, so build it from source. You need an Apple silicon Mac with macOS 14 or later and the Xcode Command Line Tools (`xcode-select --install`).
@@ -22,6 +24,8 @@ MetricBar has no Dock icon. Look for it in the menu bar.
 - *Pulse*: a live sparkline plus the percentage for each metric
 - *Rings*: mini gauges
 - *Classic*: plain colored labels and numbers
+
+<img src="docs/menubar-pulse.png" height="28" alt="Pulse style"><br><img src="docs/menubar-rings.png" height="28" alt="Rings style"><br><img src="docs/menubar-classic.png" height="28" alt="Classic style">
 
 CPU is cyan, GPU is green, memory is pink, and network shows download and upload speeds. The colors deepen on a light menu bar so they stay readable.
 
@@ -96,7 +100,7 @@ The app icon is drawn in code by `Scripts/make-icon.swift`. To change it, edit t
 
 Developer flags:
 - `MetricBar --once` prints one reading.
-- `MetricBar --render <folder>` writes PNG previews of the panel and each menu bar style. The network and disk history in these previews is made up.
+- `MetricBar --render <folder>` writes PNG previews of the panel and each menu bar style. The network and disk history and the Top Apps list in these previews are made up, and the Mac is called "My Mac", so the previews are safe to share. The screenshots in `docs/` were made this way.
 
 ## Contributing
 

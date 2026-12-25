@@ -168,7 +168,7 @@ final class Monitor: ObservableObject {
     /// Called after every sample and whenever the menu bar content changes.
     var onUpdate: (() -> Void)?
 
-    let machineName = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "This Mac"
+    var machineName = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "This Mac"
     let coreClusters = SystemStats.coreClusters()
 
     private let stats = SystemStats()
@@ -311,5 +311,17 @@ final class Monitor: ObservableObject {
         gpu.utilization = gpuHistory.last ?? 0
         net = Rates(inbound: netDownHistory.last ?? 0, outbound: netUpHistory.last ?? 0)
         disk = Rates(inbound: diskReadHistory.last ?? 0, outbound: diskWriteHistory.last ?? 0)
+        // Built-in apps stand in for the owner's real ones, so shared screenshots don't show them.
+        let samples: [(String, Double, UInt64)] = [
+            ("/Applications/Safari.app", 0.42, 2_100_000_000),
+            ("/System/Applications/Music.app", 0.18, 640_000_000),
+            ("/System/Applications/Photos.app", 0.12, 1_300_000_000),
+            ("/System/Applications/Mail.app", 0.06, 420_000_000),
+            ("/System/Applications/Notes.app", 0.03, 260_000_000),
+        ]
+        apps = samples.map { path, cpu, memory in
+            AppUsage(id: path, name: FileManager.default.displayName(atPath: path), bundlePath: path,
+                     isSystem: false, cpu: cpu, memory: memory)
+        }
     }
 }
