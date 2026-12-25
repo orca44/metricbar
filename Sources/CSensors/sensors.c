@@ -3,6 +3,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <math.h>
+#include <stddef.h>
 #include <net/if.h>
 #include <net/if_dl.h>
 #include <net/if_types.h>
@@ -364,14 +365,22 @@ int mb_net_bytes(uint64_t *bytesIn, uint64_t *bytesOut) {
     }
 
     uint64_t in = 0, out = 0;
-    for (char *p = buf; p < buf + len;) {
+    char *end = buf + len;
+    // Every message starts with its length, version and type (4 bytes). Messages of other
+    // types can be shorter than an interface header, so only IFINFO2 is checked for its full size.
+    for (char *p = buf; p + offsetof(struct if_msghdr, ifm_addrs) <= end;) {
         struct if_msghdr *ifm = (struct if_msghdr *)p;
-        if (ifm->ifm_msglen == 0) break;
-        if (ifm->ifm_type == RTM_IFINFO2) {
+        // Stop at a malformed or truncated message rather than read past the buffer.
+        if (ifm->ifm_msglen == 0 || ifm->ifm_msglen > end - p) break;
+        if (ifm->ifm_type == RTM_IFINFO2 &&
+            ifm->ifm_msglen >= sizeof(struct if_msghdr2) + offsetof(struct sockaddr_dl, sdl_data)) {
             struct if_msghdr2 *if2 = (struct if_msghdr2 *)p;
             struct sockaddr_dl *sdl = (struct sockaddr_dl *)(if2 + 1);
             char name[IFNAMSIZ] = {0};
-            int nlen = sdl->sdl_nlen < IFNAMSIZ - 1 ? sdl->sdl_nlen : IFNAMSIZ - 1;
+            size_t room = ifm->ifm_msglen - sizeof(struct if_msghdr2) - offsetof(struct sockaddr_dl, sdl_data);
+            size_t nlen = sdl->sdl_nlen;
+            if (nlen > IFNAMSIZ - 1) nlen = IFNAMSIZ - 1;
+            if (nlen > room) nlen = room;
             memcpy(name, sdl->sdl_data, nlen);
 
             // Physical Ethernet/Wi-Fi only: skip loopback, VPN tunnels, bridges and AirDrop links.
